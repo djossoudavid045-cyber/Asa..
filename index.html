@@ -1,0 +1,838 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Africa Smart Accounting — La comptabilité africaine, simplifiée et intelligente</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+tailwind.config = {
+  theme: { extend: { colors: {
+    navy: { 50:'#eef2f7',100:'#d8e1ee',200:'#b3c3dd',500:'#1e3a5f',600:'#16294a',700:'#101f38',800:'#0b1728',900:'#060f1c' },
+    money: '#16a34a'
+  }, fontFamily: { sans: ['Inter','system-ui','sans-serif'] } } }
+};
+</script>
+<style>
+  body { font-family: 'Inter', system-ui, sans-serif; }
+  .fade-in { animation: fade .25s ease; }
+  @keyframes fade { from { opacity:0; transform:translateY(4px);} to {opacity:1; transform:none;} }
+</style>
+</head>
+<body class="bg-gray-50 text-gray-800">
+
+<div id="app"></div>
+
+<script>
+/* =====================================================================
+   AFRICA SMART ACCOUNTING (ASA) — Démo monofichier
+   La comptabilité africaine, simplifiée et intelligente.
+   Fondateur : DJOSSOU Amavi David — Lancement : Bénin — Cadre : OHADA
+   DONNÉES DE DÉMONSTRATION UNIQUEMENT (stockées en local, navigateur)
+   ===================================================================== */
+
+'use strict';
+
+/* ---------------- Base de données locale (simulation persistante) ---------------- */
+const DB_KEY = 'asa_demo_db_v1';
+
+const seedDB = () => ({
+  session: null,
+  companies: [
+    { id: 'c1', name: 'Boutique Cotonou Digital', ifu: '3102345678901', country: 'BJ', currency: 'XOF', sector: 'Commerce', is_demo: true },
+    { id: 'c2', name: 'Atelier Textile Abomey', ifu: '3109876543210', country: 'BJ', currency: 'XOF', sector: 'Artisanat', is_demo: true },
+    { id: 'c3', name: 'Cabinet Fiduciaire Golfe (démo)', ifu: null, country: 'BJ', currency: 'XOF', sector: 'Comptabilité', is_demo: true },
+  ],
+  profiles: [
+    { id: 'u1', full_name: 'Compte Démo PME', email: 'demo@asa.bj', role: 'entreprise', company_id: 'c1' },
+    { id: 'u2', full_name: 'Comptable Cabinet Démo', email: 'cabinet@asa.bj', role: 'cabinet', company_id: 'c3' },
+    { id: 'u3', full_name: 'Administrateur ASA', email: 'admin@asa.bj', role: 'admin', company_id: null },
+  ],
+  passwords: { 'demo@asa.bj': 'demo123', 'cabinet@asa.bj': 'cabinet123', 'admin@asa.bj': 'admin123' },
+  cabinet_clients: [ { cabinet_company_id: 'c3', client_company_id: 'c1' }, { cabinet_company_id: 'c3', client_company_id: 'c2' } ],
+  categories: [
+    { id:'g701', company_id:null, code:'701', label:'Ventes de marchandises', type:'recette', account_hint:'701' },
+    { id:'g706', company_id:null, code:'706', label:'Prestations de services', type:'recette', account_hint:'706' },
+    { id:'g751', company_id:null, code:'751', label:'Autres produits d\'activité', type:'recette', account_hint:'751' },
+    { id:'g601', company_id:null, code:'601', label:'Achats de marchandises', type:'depense', account_hint:'601' },
+    { id:'g602', company_id:null, code:'602', label:'Achats de matières et fournitures', type:'depense', account_hint:'602' },
+    { id:'g622', company_id:null, code:'622', label:'Transports', type:'depense', account_hint:'622' },
+    { id:'g624', company_id:null, code:'624', label:'Frais de téléphone et communication', type:'depense', account_hint:'624' },
+    { id:'g628', company_id:null, code:'628', label:'Frais de déplacement', type:'depense', account_hint:'628' },
+    { id:'g631', company_id:null, code:'631', label:'Loyers et charges locatives', type:'depense', account_hint:'631' },
+    { id:'g661', company_id:null, code:'661', label:'Charges de personnel', type:'depense', account_hint:'661' },
+    { id:'g64',  company_id:null, code:'64',  label:'Impôts et taxes', type:'depense', account_hint:'64' },
+  ],
+  documents: [],
+  operations: [],
+  invoices: [],
+  plan_pricing: [
+    { plan:'starter', price_monthly:5000, max_documents:100, label:'Starter', description:'Pour les petits commerçants et indépendants' },
+    { plan:'pme', price_monthly:15000, max_documents:1000, label:'PME', description:'Pour les petites et moyennes entreprises' },
+    { plan:'cabinet', price_monthly:50000, max_documents:10000, label:'Cabinet', description:'Pour les cabinets gérant plusieurs clients' },
+  ],
+  subscriptions: [
+    { company_id:'c1', plan:'pme', status:'essai', trial_ends_at: null },
+    { company_id:'c2', plan:'starter', status:'actif', trial_ends_at: null },
+    { company_id:'c3', plan:'cabinet', status:'actif', trial_ends_at: null },
+  ],
+  activity_log: [],
+  seq: 100,
+});
+
+let DB;
+function loadDB() {
+  try { DB = JSON.parse(localStorage.getItem(DB_KEY)) || seedDB(); }
+  catch (e) { DB = seedDB(); }
+  if (!DB.operations || !DB.operations.length) seedDemoData();
+  saveDB();
+}
+function saveDB() { localStorage.setItem(DB_KEY, JSON.stringify(DB)); }
+function nextId(prefix) { DB.seq = (DB.seq || 100) + 1; return prefix + DB.seq; }
+function log(action, entity, entityId) {
+  const p = currentUser();
+  DB.activity_log.unshift({ id: nextId('L'), user_id: p ? p.id : null, company_id: p ? p.company_id : null, action, entity: entity || null, entity_id: entityId || null, created_at: new Date().toISOString() });
+  DB.activity_log = DB.activity_log.slice(0, 200);
+}
+
+/* ---------------- Données de démonstration (12 mois, fictives) ---------------- */
+function seedDemoData() {
+  const now = new Date();
+  const suppliers = ['Fournisseur Général Cotonou', 'Station Petro-Serv', 'MTN Bénin', 'Imprimerie Zémidjan', 'Grossiste Dantokpa', 'SBEE (électricité)', 'SONEBH (eau)'];
+  const custs = ['Boutique Awa', 'Restaurant Le Béninois', 'École Les Palmiers', 'Client marché Dantokpa', 'ONG Terre Verte', 'Hôtel Le Lac'];
+  const rnd = (a, b) => Math.floor(a + Math.random() * (b - a));
+  for (let m = 11; m >= 0; m--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - m, 1);
+    const y = d.getFullYear(), mo = String(d.getMonth() + 1).padStart(2, '0');
+    const date = (day) => `${y}-${mo}-${String(Math.min(day, 28)).padStart(2, '0')}`;
+    // Recettes : ventes marchandises + services
+    const nR = rnd(3, 5);
+    for (let i = 0; i < nR; i++) {
+      const isService = Math.random() < 0.3;
+      DB.operations.push({
+        id: nextId('O'), company_id: 'c1', document_id: null, type: 'recette',
+        amount: rnd(150, 1200) * 500, op_date: date(rnd(1, 28)),
+        label: (isService ? 'Prestation — ' : 'Vente — ') + custs[rnd(0, custs.length)],
+        category_id: isService ? 'g706' : 'g701', created_by: 'u1', is_demo: true, created_at: new Date().toISOString(),
+      });
+    }
+    // Dépenses
+    const catDeps = [['g601', 200, 900], ['g622', 30, 120], ['g624', 15, 60], ['g628', 20, 90], ['g631', 150, 200], ['g661', 180, 250], ['g64', 40, 110]];
+    for (const [cat, a, b] of catDeps) {
+      DB.operations.push({
+        id: nextId('O'), company_id: 'c1', document_id: null, type: 'depense',
+        amount: rnd(a, b) * 500, op_date: date(rnd(1, 28)),
+        label: 'Dépense — ' + suppliers[rnd(0, suppliers.length)],
+        category_id: cat, created_by: 'u1', is_demo: true, created_at: new Date().toISOString(),
+      });
+    }
+    // Documents en attente (3 récents, statuts variés)
+    if (m < 2) {
+      const statuses = ['en_attente', 'en_attente', 'traite'];
+      statuses.forEach((st, i) => {
+        DB.documents.push({
+          id: nextId('D'), company_id: 'c1', uploaded_by: 'u1',
+          filename: `facture_${y}${mo}_0${i + 1}.pdf`, storage_path: 'demo://local', mime_type: 'application/pdf',
+          doc_date: date(rnd(1, 28)), supplier: suppliers[rnd(0, suppliers.length)],
+          amount: st === 'traite' ? rnd(60, 400) * 500 : null,
+          category_id: st === 'traite' ? 'g601' : null,
+          status: st, ocr_status: 'non_disponible', ocr_raw: null, validated_by: st === 'traite' ? 'u1' : null,
+          validated_at: st === 'traite' ? new Date().toISOString() : null, is_demo: true, created_at: new Date().toISOString(),
+        });
+      });
+    }
+    // Factures
+    if (m < 4) {
+      DB.invoices.push({ id: nextId('F'), company_id: 'c1', direction: 'recette', number: `FA-${y}${mo}-${rnd(10,99)}`, third_party: custs[rnd(0, custs.length)], amount: rnd(200, 900) * 500, paid_amount: Math.random() < 0.5 ? 0 : rnd(200, 900) * 500, issue_date: date(5), due_date: date(20), status: 'impayee', is_demo: true });
+      DB.invoices.push({ id: nextId('F'), company_id: 'c1', direction: 'depense', number: `FF-${y}${mo}-${rnd(10,99)}`, third_party: suppliers[rnd(0, suppliers.length)], amount: rnd(100, 500) * 500, paid_amount: 0, issue_date: date(8), due_date: date(25), status: 'impayee', is_demo: true });
+    }
+  }
+  DB.invoices.forEach(f => {
+    f.status = f.paid_amount >= f.amount ? 'payee' : (f.paid_amount > 0 ? 'partiellement_payee' : 'impayee');
+  });
+}
+
+/* ---------------- Utilitaires ---------------- */
+const fmtXOF = (n) => new Intl.NumberFormat('fr-FR', { style:'currency', currency:'XOF', maximumFractionDigits:0 }).format(n || 0);
+const fmtDate = (d) => d ? new Date(d + (d.length === 10 ? 'T12:00:00' : '')).toLocaleDateString('fr-FR') : '—';
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const STATUS = {
+  en_attente:['En attente','bg-amber-100 text-amber-800'], traite:['Traité','bg-green-100 text-green-800'],
+  duplique_potentiel:['Doublon potentiel','bg-orange-100 text-orange-800'], rejete:['Rejeté','bg-red-100 text-red-800'],
+  impayee:['Impayée','bg-red-100 text-red-800'], partiellement_payee:['Partiellement payée','bg-amber-100 text-amber-800'],
+  payee:['Payée','bg-green-100 text-green-800'],
+};
+const badge = (st) => { const s = STATUS[st] || [st, 'bg-gray-100 text-gray-700']; return `<span class="px-2 py-0.5 rounded-full text-xs font-medium ${s[1]}">${esc(s[0])}</span>`; };
+const catById = (id) => DB.categories.find(c => c.id === id) || null;
+
+function currentUser() { return DB.session ? DB.profiles.find(p => p.id === DB.session) : null; }
+function currentCompany() { const p = currentUser(); return p ? DB.companies.find(c => c.id === p.company_id) : null; }
+
+/* ---------------- RLS simulée : portée des données selon le rôle ---------------- */
+function visibleCompanyIds() {
+  const p = currentUser(); if (!p) return [];
+  if (p.role === 'admin') return DB.companies.map(c => c.id);
+  if (p.role === 'cabinet') return [p.company_id, ...DB.cabinet_clients.filter(l => l.cabinet_company_id === p.company_id).map(l => l.client_company_id)];
+  return [p.company_id];
+}
+function inScope(companyId) { return visibleCompanyIds().includes(companyId); }
+function canWrite() { const p = currentUser(); return p && (p.role === 'entreprise' || p.role === 'admin' || p.role === 'cabinet'); }
+
+/* ---------------- Routeur ---------------- */
+const routes = ['dashboard','documents','factures','operations','precompta','rapports','cabinet','admin'];
+let route = 'dashboard';
+
+function nav(r) { route = r; render(); }
+
+/* ---------------- Rendu global ---------------- */
+function render() {
+  const app = document.getElementById('app');
+  if (!currentUser()) { app.innerHTML = pageLogin(); return; }
+  const p = currentUser(), c = currentCompany();
+  const isAdmin = p.role === 'admin', isCabinet = p.role === 'cabinet';
+  const items = [
+    ['dashboard','Tableau de bord'],['documents','Documents'],['factures','Factures'],
+    ['operations','Opérations'],['precompta','Pré-comptabilité'],['rapports','Rapports'],
+    ...(isCabinet ? [['cabinet','Espace Cabinet']] : []),
+    ...(isAdmin ? [['admin','Administration']] : []),
+  ];
+  app.innerHTML = `
+  <div class="min-h-screen bg-gray-50 flex flex-col">
+    <header class="bg-navy-800 text-white">
+      <div class="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between gap-4">
+        <div class="flex items-center gap-2 shrink-0">
+          <span class="text-lg font-bold tracking-wide">ASA</span>
+          <span class="text-sm text-navy-200 hidden lg:inline">Africa Smart Accounting</span>
+        </div>
+        <nav class="hidden md:flex gap-1 overflow-x-auto">
+          ${items.map(i => `<button data-nav="${i[0]}" class="px-3 py-2 rounded-md text-sm whitespace-nowrap ${route===i[0]?'bg-navy-600':'text-navy-100 hover:bg-navy-700'}">${i[1]}</button>`).join('')}
+        </nav>
+        <div class="flex items-center gap-2 shrink-0">
+          <div class="text-right hidden sm:block">
+            <div class="text-xs font-medium">${esc(p.full_name)}</div>
+            <div class="text-[10px] text-navy-200">${p.role}${c ? ' · ' + esc(c.name) : ''}</div>
+          </div>
+          <button data-action="logout" class="text-sm bg-navy-600 hover:bg-navy-500 px-3 py-1.5 rounded-md">Déconnexion</button>
+        </div>
+      </div>
+      <nav class="md:hidden bg-navy-700 overflow-x-auto">
+        <div class="flex px-2 py-1 gap-1">
+          ${items.map(i => `<button data-nav="${i[0]}" class="whitespace-nowrap px-3 py-2 rounded text-xs ${route===i[0]?'bg-navy-600':''}">${i[1]}</button>`).join('')}
+        </div>
+      </nav>
+    </header>
+    <main class="max-w-7xl mx-auto px-4 py-8 w-full flex-1">${renderRoute()}</main>
+    <footer class="max-w-7xl mx-auto px-4 py-6 text-xs text-gray-400">
+      Africa Smart Accounting — « La comptabilité africaine, simplifiée et intelligente. »
+      Plateforme de pré-comptabilité. Ne remplace pas un expert-comptable ni un logiciel de facturation homologué.
+      ${currentCompany() && currentCompany().is_demo ? ' — <strong>Données de démonstration</strong>' : ''}
+    </footer>
+  </div>`;
+  app.classList.remove('fade-in'); void app.offsetWidth; app.classList.add('fade-in');
+}
+
+document.addEventListener('click', (e) => {
+  const navBtn = e.target.closest('[data-nav]');
+  if (navBtn) { nav(navBtn.dataset.nav); return; }
+  if (e.target.closest('[data-action="logout"]')) { DB.session = null; saveDB(); render(); return; }
+  const el = e.target.closest('[data-click]');
+  if (el) { handleAction(el.dataset.click, el.dataset); }
+});
+document.addEventListener('submit', (e) => {
+  if (e.target.matches('[data-form]')) { e.preventDefault(); handleForm(e.target.dataset.form, e.target); }
+});
+document.addEventListener('change', (e) => {
+  if (e.target.matches('[data-change]')) { handleAction(e.target.dataset.change, { value: e.target.value }); }
+});
+
+/* ---------------- Connexion ---------------- */
+function pageLogin() {
+  return `
+  <div class="min-h-screen flex items-center justify-center bg-navy-800 px-4">
+    <div class="bg-white rounded-2xl shadow-xl p-8 w-full max-w-md">
+      <h1 class="text-2xl font-bold text-navy-800">Africa Smart Accounting</h1>
+      <p class="text-sm text-gray-500 mt-1">La comptabilité africaine, simplifiée et intelligente.</p>
+      <form data-form="login" class="mt-6 space-y-4">
+        <input id="login-email" type="email" required value="demo@asa.bj" placeholder="Email" class="w-full border rounded-lg px-3 py-2" />
+        <input id="login-pass" type="password" required placeholder="Mot de passe" class="w-full border rounded-lg px-3 py-2" />
+        <p id="login-error" class="text-sm text-red-600 hidden"></p>
+        <button class="w-full bg-navy-600 text-white py-2 rounded-lg hover:bg-navy-500 font-medium">Se connecter</button>
+      </form>
+      <div class="mt-5 text-xs text-gray-500 border-t pt-4">
+        <p class="font-medium text-gray-600 mb-2">Comptes de démonstration (données 100 % fictives) :</p>
+        <ul class="space-y-1">
+          <li>PMW / Entreprise : <code class="bg-gray-100 px-1 rounded">demo@asa.bj</code> / <code class="bg-gray-100 px-1 rounded">demo123</code></li>
+          <li>Cabinet comptable : <code class="bg-gray-100 px-1 rounded">cabinet@asa.bj</code> / <code class="bg-gray-100 px-1 rounded">cabinet123</code></li>
+          <li>Administrateur : <code class="bg-gray-100 px-1 rounded">admin@asa.bj</code> / <code class="bg-gray-100 px-1 rounded">admin123</code></li>
+        </ul>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ---------------- Pages ---------------- */
+function statCard(title, value, positive) {
+  return `<div class="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
+    <p class="text-sm text-gray-500">${esc(title)}</p>
+    <p class="mt-1 text-2xl font-semibold ${positive === true ? 'text-money' : positive === false ? 'text-red-600' : 'text-navy-800'}">${esc(value)}</p>
+  </div>`;
+}
+
+function monthlySeries() {
+  const ids = visibleCompanyIds();
+  const map = {};
+  DB.operations.filter(o => ids.includes(o.company_id)).forEach(o => {
+    const k = o.op_date.slice(0, 7);
+    map[k] = map[k] || { mois: k, recettes: 0, depenses: 0 };
+    map[k][o.type === 'recette' ? 'recettes' : 'depenses'] += o.amount;
+  });
+  return Object.values(map).sort((a, b) => a.mois.localeCompare(b.mois));
+}
+
+function barChart(series) {
+  if (!series.length) return '<p class="text-sm text-gray-500">Aucune donnée sur la période.</p>';
+  const max = Math.max(...series.map(s => Math.max(s.recettes, s.depenses))) || 1;
+  return `<div class="flex items-end gap-2 h-48">
+    ${series.map(s => `
+      <div class="flex-1 flex flex-col items-center gap-1 min-w-0" title="${esc(s.mois)} — Recettes ${fmtXOF(s.recettes)} / Dépenses ${fmtXOF(s.depenses)}">
+        <div class="w-full flex items-end gap-0.5 h-36">
+          <div class="w-1/2 bg-money rounded-t" style="height:${Math.round(s.recettes / max * 100)}%"></div>
+          <div class="w-1/2 bg-navy-500 rounded-t" style="height:${Math.round(s.depenses / max * 100)}%"></div>
+        </div>
+        <span class="text-[10px] text-gray-500 truncate w-full text-center">${esc(s.mois.slice(2))}</span>
+      </div>`).join('')}
+  </div>
+  <div class="flex gap-4 mt-3 text-xs text-gray-500">
+    <span class="flex items-center gap-1"><span class="w-3 h-3 bg-money rounded inline-block"></span>Recettes</span>
+    <span class="flex items-center gap-1"><span class="w-3 h-3 bg-navy-500 rounded inline-block"></span>Dépenses</span>
+  </div>`;
+}
+
+function pageDashboard() {
+  const p = currentUser(), c = currentCompany();
+  if (!c && p.role !== 'admin') return '<p class="text-gray-500">Aucune entreprise associée à ce compte.</p>';
+  const ids = visibleCompanyIds();
+  const ops = DB.operations.filter(o => ids.includes(o.company_id));
+  const docsPending = DB.documents.filter(d => ids.includes(d.company_id) && d.status === 'en_attente');
+  const invoices = DB.invoices.filter(i => ids.includes(i.company_id));
+  const revenue = ops.filter(o => o.type === 'recette').reduce((s, o) => s + o.amount, 0);
+  const expenses = ops.filter(o => o.type === 'depense').reduce((s, o) => s + o.amount, 0);
+  const recent = [...ops].sort((a, b) => b.op_date.localeCompare(a.op_date)).slice(0, 8);
+  return `
+  <div class="space-y-8">
+    <div class="bg-amber-50 border border-amber-200 text-amber-800 text-sm rounded-lg px-4 py-2">
+      Environnement de démonstration — toutes les données affichées sont <strong>fictives</strong>.
+      OCR, catégorisation automatique et détection de doublons : <strong>en développement</strong>.
+    </div>
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      ${statCard("Chiffre d'affaires enregistré", fmtXOF(revenue), true)}
+      ${statCard('Total des dépenses', fmtXOF(expenses))}
+      ${statCard('Solde prévisionnel', fmtXOF(revenue - expenses), revenue - expenses >= 0)}
+      ${statCard('Documents en attente', String(docsPending.length))}
+    </div>
+    <div class="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
+      <h2 class="font-semibold text-navy-800 mb-4">Évolution mensuelle (12 derniers mois)</h2>
+      ${barChart(monthlySeries())}
+    </div>
+    <div class="grid md:grid-cols-3 gap-4">
+      ${statCard('Factures enregistrées', String(invoices.length))}
+      ${statCard('Factures impayées', String(invoices.filter(i => i.status !== 'payee').length), false)}
+      ${statCard('Opérations classées', ops.length ? Math.round(100 * ops.filter(o => o.category_id).length / ops.length) + ' %' : '—', true)}
+    </div>
+    <div class="bg-white rounded-xl shadow-sm border border-gray-100 p-6 overflow-x-auto">
+      <h2 class="font-semibold text-navy-800 mb-4">Dernières opérations</h2>
+      <table class="w-full text-sm">
+        <thead><tr class="text-left text-gray-500 border-b"><th class="py-2">Date</th><th>Libellé</th><th>Type</th><th class="text-right">Montant</th></tr></thead>
+        <tbody>${recent.map(o => `
+          <tr class="border-b border-gray-50">
+            <td class="py-2">${fmtDate(o.op_date)}</td><td>${esc(o.label)}</td>
+            <td class="${o.type === 'recette' ? 'text-money' : 'text-red-600'}">${o.type === 'recette' ? 'Recette' : 'Dépense'}</td>
+            <td class="text-right font-medium">${fmtXOF(o.amount)}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+  </div>`;
+}
+
+function pageDocuments() {
+  const ids = visibleCompanyIds();
+  const docs = DB.documents.filter(d => ids.includes(d.company_id)).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const qDate = (document.getElementById('q-date') || {}).value || '';
+  const qSup = (document.getElementById('q-sup') || {}).value || '';
+  const qCat = (document.getElementById('q-cat') || {}).value || '';
+  const filtered = docs.filter(d =>
+    (!qDate || d.doc_date === qDate) &&
+    (!qSup || (d.supplier || '').toLowerCase().includes(qSup.toLowerCase())) &&
+    (!qCat || d.category_id === qCat));
+  return `
+  <div class="space-y-6">
+    <div class="bg-blue-50 border border-blue-200 text-blue-800 text-sm rounded-lg px-4 py-2">
+      Extraction OCR (montant, date, fournisseur), proposition de catégorie et détection de doublons :
+      fonctionnalités <strong>en développement</strong>. Toute donnée doit être validée manuellement
+      avant utilisation comptable.
+    </div>
+    ${canWrite() ? `
+    <div class="bg-white rounded-xl border border-gray-100 p-6">
+      <label class="block text-sm font-medium mb-2">Importer un document (PDF, JPG, PNG)</label>
+      <input type="file" accept=".pdf,.jpg,.jpeg,.png" data-change="doc-upload" class="text-sm" />
+      <p class="text-xs text-gray-400 mt-2">Dans cette démonstration monofichier, le fichier n'est pas
+      conservé sur un serveur ; seul son nom est enregistré avec le statut « en attente de traitement ».</p>
+    </div>` : ''}
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white rounded-xl border border-gray-100 p-4">
+      <input id="q-date" type="date" value="${esc(qDate)}" data-change="docs-filter" class="border rounded px-2 py-1.5 text-sm" />
+      <input id="q-sup" value="${esc(qSup)}" data-change="docs-filter" placeholder="Fournisseur" class="border rounded px-2 py-1.5 text-sm" />
+      <select id="q-cat" data-change="docs-filter" class="border rounded px-2 py-1.5 text-sm">
+        <option value="">Toutes catégories</option>
+        ${DB.categories.map(c => `<option value="${c.id}" ${qCat === c.id ? 'selected' : ''}>${c.code} — ${esc(c.label)}</option>`).join('')}
+      </select>
+    </div>
+    <div class="bg-white rounded-xl border border-gray-100 overflow-x-auto">
+      <table class="w-full text-sm">
+        <thead><tr class="text-left text-gray-500 border-b">
+          <th class="p-3">Fichier</th><th>Date</th><th>Fournisseur</th><th class="text-right">Montant</th>
+          <th>Statut</th><th>OCR</th>${canWrite() ? '<th></th>' : ''}
+        </tr></thead>
+        <tbody>
+        ${filtered.length === 0 ? '<tr><td colspan="7" class="p-4 text-gray-400 text-sm">Aucun document.</td></tr>' :
+        filtered.map(d => `
+          <tr class="border-b border-gray-50">
+            <td class="p-3">${esc(d.filename)}</td>
+            <td>${fmtDate(d.doc_date)}</td>
+            <td>${esc(d.supplier || '—')}</td>
+            <td class="text-right">${d.amount ? fmtXOF(d.amount) : '—'}</td>
+            <td>${badge(d.status)}</td>
+            <td class="text-xs text-gray-400">Non disponible</td>
+            ${canWrite() && d.status === 'en_attente' ? `
+            <td><button data-click="doc-validate" data-id="${d.id}"
+              class="text-xs bg-navy-600 text-white px-2 py-1 rounded hover:bg-navy-500">Valider</button></td>`
+            : canWrite() ? '<td></td>' : ''}
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+  </div>`;
+}
+
+function pageFactures() {
+  const ids = visibleCompanyIds();
+  const list = DB.invoices.filter(i => ids.includes(i.company_id)).sort((a, b) => b.issue_date.localeCompare(a.issue_date));
+  const writable = canWrite();
+  return `
+  <div class="space-y-6">
+    ${writable ? `
+    <form data-form="invoice" class="bg-white rounded-xl border border-gray-100 p-6 grid grid-cols-2 md:grid-cols-6 gap-3">
+      <select name="direction" class="border rounded px-2 py-2 text-sm">
+        <option value="recette">Facture client</option><option value="depense">Facture fournisseur</option>
+      </select>
+      <input name="number" required placeholder="Numéro" class="border rounded px-2 py-2 text-sm" />
+      <input name="third_party" required placeholder="Client / Fournisseur" class="border rounded px-2 py-2 text-sm" />
+      <input name="amount" required type="number" min="1" placeholder="Montant XOF" class="border rounded px-2 py-2 text-sm" />
+      <input name="issue_date" required type="date" value="${new Date().toISOString().slice(0,10)}" class="border rounded px-2 py-2 text-sm" />
+      <button class="bg-navy-600 text-white rounded px-4 py-2 text-sm hover:bg-navy-500">Enregistrer</button>
+    </form>` : ''}
+    <div class="bg-white rounded-xl border border-gray-100 overflow-x-auto">
+      <table class="w-full text-sm">
+        <thead><tr class="text-left text-gray-500 border-b">
+          <th class="p-3">N°</th><th>Tiers</th><th class="text-right">Montant</th><th class="text-right">Payé</th>
+          <th>Échéance</th><th>Statut</th><th></th>
+        </tr></thead>
+        <tbody>
+        ${list.length === 0 ? '<tr><td colspan="7" class="p-4 text-gray-400">Aucune facture.</td></tr>' :
+        list.map(i => `
+          <tr class="border-b border-gray-50">
+            <td class="p-3 font-medium">${esc(i.number)}</td><td>${esc(i.third_party)}</td>
+            <td class="text-right">${fmtXOF(i.amount)}</td><td class="text-right">${fmtXOF(i.paid_amount)}</td>
+            <td>${fmtDate(i.due_date)}</td><td>${badge(i.status)}</td>
+            <td class="text-right space-x-2 whitespace-nowrap">
+              ${writable && i.status !== 'payee' ? `<button data-click="inv-pay" data-id="${i.id}" class="text-xs bg-money text-white px-2 py-1 rounded">Encaisser</button>` : ''}
+              <button data-click="inv-pdf" data-id="${i.id}" class="text-xs border px-2 py-1 rounded hover:bg-gray-50">Export PDF</button>
+            </td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+  </div>`;
+}
+
+function pageOperations() {
+  const ids = visibleCompanyIds();
+  const list = DB.operations.filter(o => ids.includes(o.company_id)).sort((a, b) => b.op_date.localeCompare(a.op_date));
+  const writable = canWrite();
+  return `
+  <div class="space-y-6">
+    ${writable ? `
+    <form data-form="operation" class="bg-white rounded-xl border border-gray-100 p-6 grid grid-cols-2 md:grid-cols-6 gap-3">
+      <select name="type" class="border rounded px-2 py-2 text-sm">
+        <option value="depense">Dépense</option><option value="recette">Recette</option>
+      </select>
+      <input name="amount" required type="number" min="1" placeholder="Montant XOF" class="border rounded px-2 py-2 text-sm" />
+      <input name="op_date" required type="date" value="${new Date().toISOString().slice(0,10)}" class="border rounded px-2 py-2 text-sm" />
+      <input name="label" required placeholder="Libellé" class="border rounded px-2 py-2 text-sm" />
+      <select name="category_id" class="border rounded px-2 py-2 text-sm">
+        <option value="">Sans catégorie</option>
+        ${DB.categories.map(c => `<option value="${c.id}">${c.code} — ${esc(c.label)}</option>`).join('')}
+      </select>
+      <button class="bg-navy-600 text-white rounded px-4 py-2 text-sm hover:bg-navy-500">Ajouter</button>
+    </form>` : ''}
+    <div class="bg-white rounded-xl border border-gray-100 overflow-x-auto">
+      <table class="w-full text-sm">
+        <thead><tr class="text-left text-gray-500 border-b">
+          <th class="p-3">Date</th><th>Libellé</th><th>Type</th><th>Catégorie</th><th class="text-right">Montant</th>
+        </tr></thead>
+        <tbody>
+        ${list.slice(0, 60).map(o => { const c = catById(o.category_id); return `
+          <tr class="border-b border-gray-50">
+            <td class="p-3">${fmtDate(o.op_date)}</td><td>${esc(o.label)}</td>
+            <td class="${o.type === 'recette' ? 'text-money' : 'text-red-600'}">${o.type === 'recette' ? 'Recette' : 'Dépense'}</td>
+            <td>${c ? esc(c.code + ' — ' + c.label) : '<span class="text-amber-600">Non classé</span>'}</td>
+            <td class="text-right font-medium">${fmtXOF(o.amount)}</td>
+          </tr>`; }).join('')}
+        </tbody>
+      </table>
+      ${list.length > 60 ? `<p class="text-xs text-gray-400 p-3">60 premières opérations affichées sur ${list.length}.</p>` : ''}
+    </div>
+  </div>`;
+}
+
+function pagePreCompta() {
+  const ids = visibleCompanyIds();
+  const ops = DB.operations.filter(o => ids.includes(o.company_id)).sort((a, b) => a.op_date.localeCompare(b.op_date));
+  const unclassified = ops.filter(o => !o.category_id).length;
+  const totR = ops.filter(o => o.type === 'recette').reduce((s, o) => s + o.amount, 0);
+  const totD = ops.filter(o => o.type === 'depense').reduce((s, o) => s + o.amount, 0);
+  return `
+  <div class="space-y-6">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h2 class="font-semibold text-navy-800">Journal des opérations (SYSCOHADA)</h2>
+        <p class="text-sm text-gray-500">Pré-comptabilité organisée selon les principes du SYSCOHADA —
+        ${unclassified} opération(s) sans catégorie. Total recettes ${fmtXOF(totR)} · Total dépenses ${fmtXOF(totD)}.</p>
+      </div>
+      <button data-click="precompta-csv" class="bg-navy-600 text-white text-sm px-4 py-2 rounded-lg hover:bg-navy-500">Exporter pour le cabinet (CSV)</button>
+    </div>
+    <div class="bg-white rounded-xl border border-gray-100 overflow-x-auto">
+      <table class="w-full text-sm">
+        <thead><tr class="text-left text-gray-500 border-b">
+          <th class="p-3">Date</th><th>Libellé</th><th>Compte OHADA</th><th>Catégorie</th><th class="text-right">Montant</th>
+        </tr></thead>
+        <tbody>
+        ${ops.map(o => { const c = catById(o.category_id); return `
+          <tr class="border-b border-gray-50">
+            <td class="p-3">${fmtDate(o.op_date)}</td><td>${esc(o.label)}</td>
+            <td class="font-mono text-xs">${esc(c ? c.account_hint : '—')}</td>
+            <td>${c ? esc(c.label) : '<span class="text-amber-600">Non classé</span>'}</td>
+            <td class="text-right font-medium ${o.type === 'recette' ? 'text-money' : 'text-red-600'}">${o.type === 'recette' ? '+' : '−'} ${fmtXOF(o.amount)}</td>
+          </tr>`; }).join('')}
+        </tbody>
+      </table>
+    </div>
+    <p class="text-xs text-gray-400">Ces écritures préparatoires sont proposées à la validation par un
+    professionnel ; elles ne constituent pas des états financiers certifiés.</p>
+  </div>`;
+}
+
+function pageRapports() {
+  const series = monthlySeries();
+  const ids = visibleCompanyIds();
+  const ops = DB.operations.filter(o => ids.includes(o.company_id));
+  const charges = {};
+  ops.filter(o => o.type === 'depense' && o.category_id).forEach(o => {
+    const c = catById(o.category_id); const k = c ? c.label : 'Autre';
+    charges[k] = (charges[k] || 0) + o.amount;
+  });
+  const totCharges = Object.values(charges).reduce((s, v) => s + v, 0) || 1;
+  const palette = ['#1e3a5f','#16a34a','#f59e0b','#ef4444','#8b5cf6','#0ea5e9','#64748b'];
+  const docsPending = DB.documents.filter(d => ids.includes(d.company_id) && d.status === 'en_attente').length;
+  return `
+  <div class="space-y-6">
+    <div class="grid md:grid-cols-2 gap-6">
+      <div class="bg-white rounded-xl border border-gray-100 p-6">
+        <h3 class="font-semibold text-navy-800 mb-4">Recettes vs dépenses (mensuel)</h3>
+        ${barChart(series)}
+      </div>
+      <div class="bg-white rounded-xl border border-gray-100 p-6">
+        <h3 class="font-semibold text-navy-800 mb-4">Analyse des charges par catégorie</h3>
+        ${Object.keys(charges).length === 0 ? '<p class="text-sm text-gray-500">Aucune donnée.</p>' :
+        `<div class="space-y-2">${Object.entries(charges).sort((a,b) => b[1]-a[1]).map(([k,v], i) => `
+          <div>
+            <div class="flex justify-between text-xs mb-1"><span>${esc(k)}</span><span>${fmtXOF(v)}</span></div>
+            <div class="h-2 bg-gray-100 rounded"><div class="h-2 rounded" style="width:${Math.round(v / totCharges * 100)}%;background:${palette[i % palette.length]}"></div></div>
+          </div>`).join('')}</div>`}
+      </div>
+    </div>
+    <div class="bg-white rounded-xl border border-gray-100 p-6">
+      <h3 class="font-semibold text-navy-800">Synthèse</h3>
+      <ul class="mt-3 text-sm space-y-1 text-gray-700">
+        <li>Opérations enregistrées : <strong>${ops.length}</strong></li>
+        <li>Opérations non classées : <strong class="${ops.filter(o=>!o.category_id).length ? 'text-amber-600' : 'text-money'}">${ops.filter(o => !o.category_id).length}</strong></li>
+        <li>Documents non classés (en attente) : <strong>${docsPending}</strong></li>
+      </ul>
+      <p class="mt-3 text-xs text-gray-400">Rapports de pré-comptabilité — ne constituent pas des états financiers certifiés.</p>
+    </div>
+  </div>`;
+}
+
+function pageCabinet() {
+  const p = currentUser();
+  if (p.role !== 'cabinet') return '<p class="text-gray-500">Réservé aux cabinets comptables.</p>';
+  const clientIds = DB.cabinet_clients.filter(l => l.cabinet_company_id === p.company_id).map(l => l.client_company_id);
+  const clients = DB.companies.filter(c => clientIds.includes(c.id));
+  return `
+  <div class="space-y-6">
+    <h2 class="font-semibold text-navy-800">Dossiers clients</h2>
+    ${clients.length === 0 ? '<p class="text-gray-500 text-sm">Aucun client rattaché.</p>' : `
+    <div class="grid md:grid-cols-2 gap-4">
+      ${clients.map(c => {
+        const ops = DB.operations.filter(o => o.company_id === c.id);
+        const rev = ops.filter(o => o.type === 'recette').reduce((s,o) => s + o.amount, 0);
+        const dep = ops.filter(o => o.type === 'depense').reduce((s,o) => s + o.amount, 0);
+        const pend = DB.documents.filter(d => d.company_id === c.id && d.status === 'en_attente').length;
+        return `
+        <div class="bg-white rounded-xl border border-gray-100 p-5">
+          <div class="flex items-start justify-between">
+            <div>
+              <h3 class="font-medium text-navy-800">${esc(c.name)}</h3>
+              <p class="text-sm text-gray-500">${esc(c.sector || 'Secteur non renseigné')} — ${esc(c.country)}${c.is_demo ? ' · <em>démo</em>' : ''}</p>
+            </div>
+            ${pend > 0 ? `<span class="text-xs bg-amber-100 text-amber-800 px-2 py-1 rounded-full">${pend} doc. en attente</span>` : ''}
+          </div>
+          <div class="grid grid-cols-3 gap-2 mt-4 text-center">
+            <div class="bg-gray-50 rounded p-2"><div class="text-[10px] text-gray-500">Recettes</div><div class="text-sm font-medium text-money">${fmtXOF(rev)}</div></div>
+            <div class="bg-gray-50 rounded p-2"><div class="text-[10px] text-gray-500">Dépenses</div><div class="text-sm font-medium text-red-600">${fmtXOF(dep)}</div></div>
+            <div class="bg-gray-50 rounded p-2"><div class="text-[10px] text-gray-500">Opérations</div><div class="text-sm font-medium">${ops.length}</div></div>
+          </div>
+          <button data-click="cab-export" data-id="${c.id}" class="mt-4 text-sm bg-navy-600 text-white px-3 py-1.5 rounded hover:bg-navy-500">Exporter les opérations (CSV)</button>
+        </div>`; }).join('')}
+    </div>`}
+    <p class="text-xs text-gray-400">Le contrôle et la correction des classifications s'effectuent dans
+    les espaces Documents et Pré-comptabilité de chaque client.</p>
+  </div>`;
+}
+
+function pageAdmin() {
+  const p = currentUser();
+  if (p.role !== 'admin') return '<p class="text-gray-500">Réservé à l\'administrateur.</p>';
+  return `
+  <div class="space-y-6">
+    <h2 class="font-semibold text-navy-800">Administration</h2>
+    <section class="bg-white rounded-xl border border-gray-100 p-6">
+      <h3 class="font-medium mb-3">Entreprises (${DB.companies.length})</h3>
+      <table class="w-full text-sm">
+        <thead><tr class="text-left text-gray-500 border-b"><th class="py-2">Nom</th><th>Pays</th><th>Devise</th><th>Abonnement</th><th>Démo</th></tr></thead>
+        <tbody>${DB.companies.map(c => {
+          const s = DB.subscriptions.find(x => x.company_id === c.id);
+          const plan = s ? (DB.plan_pricing.find(x => x.plan === s.plan) || {}).label : '—';
+          return `<tr class="border-b border-gray-50"><td class="py-2">${esc(c.name)}</td><td>${esc(c.country)}</td><td>${esc(c.currency)}</td><td>${esc(plan)} (${esc(s ? s.status : '—')})</td><td>${c.is_demo ? 'Oui' : 'Non'}</td></tr>`;
+        }).join('')}</tbody>
+      </table>
+    </section>
+    <section class="bg-white rounded-xl border border-gray-100 p-6">
+      <h3 class="font-medium mb-3">Utilisateurs (${DB.profiles.length})</h3>
+      <table class="w-full text-sm">
+        <thead><tr class="text-left text-gray-500 border-b"><th class="py-2">Nom</th><th>Email</th><th>Rôle</th></tr></thead>
+        <tbody>${DB.profiles.map(u => `<tr class="border-b border-gray-50"><td class="py-2">${esc(u.full_name)}</td><td>${esc(u.email)}</td><td>${esc(u.role)}</td></tr>`).join('')}</tbody>
+      </table>
+    </section>
+    <section class="bg-white rounded-xl border border-gray-100 p-6">
+      <h3 class="font-medium mb-1">Tarifs des abonnements (configurables)</h3>
+      <p class="text-xs text-gray-400 mb-3">Paiement Mobile Money / bancaire : intégration prévue, non opérationnelle.</p>
+      ${DB.plan_pricing.map(pl => `
+        <div class="flex items-center gap-3 mb-2 text-sm">
+          <span class="w-24 font-medium">${esc(pl.label)}</span>
+          <input type="number" min="0" value="${pl.price_monthly}" data-change="price-${pl.plan}" class="border rounded px-2 py-1 w-32" />
+          <span>XOF / mois · ${pl.max_documents} documents max</span>
+        </div>`).join('')}
+    </section>
+    <section class="bg-white rounded-xl border border-gray-100 p-6">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="font-medium">Journaux d'activité (traçabilité)</h3>
+        <button data-click="reset-demo" class="text-xs border px-3 py-1.5 rounded hover:bg-gray-50">Réinitialiser les données de démo</button>
+      </div>
+      <ul class="text-sm space-y-1 max-h-64 overflow-y-auto">
+        ${DB.activity_log.slice(0, 50).map(l => `<li class="text-gray-600">${new Date(l.created_at).toLocaleString('fr-FR')} — ${esc(l.action)}</li>`).join('')}
+      </ul>
+    </section>
+  </div>`;
+}
+
+function renderRoute() {
+  switch (route) {
+    case 'documents': return pageDocuments();
+    case 'factures': return pageFactures();
+    case 'operations': return pageOperations();
+    case 'precompta': return pagePreCompta();
+    case 'rapports': return pageRapports();
+    case 'cabinet': return pageCabinet();
+    case 'admin': return pageAdmin();
+    default: return pageDashboard();
+  }
+}
+
+/* ---------------- Actions ---------------- */
+function handleAction(action, data) {
+  const p = currentUser();
+  switch (action) {
+    case 'docs-filter': render(); break;
+    case 'doc-upload': {
+      const f = data.value && data.value.name ? data.value : (event && event.target && event.target.files ? event.target.files[0] : null);
+      break;
+    }
+    case 'doc-validate': {
+      if (!p) return;
+      const doc = DB.documents.find(d => d.id === data.id);
+      if (!doc) return;
+      const amt = window.prompt('Montant (XOF) :', doc.amount || '');
+      if (amt === null) return;
+      const date = window.prompt('Date (AAAA-MM-JJ) :', doc.doc_date || new Date().toISOString().slice(0, 10));
+      if (date === null) return;
+      const cat = window.prompt('Catégorie (code OHADA, ex. 601) :', doc.category_id ? (catById(doc.category_id) || {}).code : '');
+      if (cat === null) return;
+      const c = DB.categories.find(x => x.code === cat.trim()) || null;
+      doc.amount = Number(amt) || 0; doc.doc_date = date; doc.category_id = c ? c.id : null;
+      doc.status = 'traite'; doc.validated_by = p.id; doc.validated_at = new Date().toISOString();
+      if (doc.amount > 0) {
+        DB.operations.push({ id: nextId('O'), company_id: doc.company_id, document_id: doc.id,
+          type: 'depense', amount: doc.amount, op_date: date, label: 'Document — ' + doc.filename,
+          category_id: doc.category_id, created_by: p.id, is_demo: true, created_at: new Date().toISOString() });
+      }
+      log('VALIDATION:document', 'documents', doc.id);
+      saveDB(); render();
+      break;
+    }
+    case 'inv-pay': {
+      if (!p) return;
+      const inv = DB.invoices.find(i => i.id === data.id);
+      if (!inv) return;
+      if (!inScope(inv.company_id)) { alert('Accès non autorisé à ce dossier.'); return; }
+      const amt = window.prompt('Montant du paiement (XOF) :', String(inv.amount - inv.paid_amount));
+      if (!amt) return;
+      inv.paid_amount = Math.min(inv.paid_amount + Number(amt), inv.amount);
+      inv.status = inv.paid_amount >= inv.amount ? 'payee' : (inv.paid_amount > 0 ? 'partiellement_payee' : 'impayee');
+      log('PAIEMENT:facture', 'invoices', inv.id);
+      saveDB(); render();
+      break;
+    }
+    case 'inv-pdf': {
+      const inv = DB.invoices.find(i => i.id === data.id);
+      if (!inv || !inScope(inv.company_id)) { alert('Accès non autorisé.'); return; }
+      const w = window.open('', '_blank');
+      if (!w) { alert('Autorisez les fenêtres surgissantes pour l\'export PDF.'); return; }
+      const s = STATUS[inv.status] || [inv.status];
+      w.document.write(`<html><head><title>Facture ${esc(inv.number)}</title></head>
+        <body style="font-family:sans-serif;padding:40px">
+        <h1>Africa Smart Accounting</h1><h2>Facture ${esc(inv.number)}</h2>
+        <p>Tiers : ${esc(inv.third_party)}</p>
+        <p>Date : ${fmtDate(inv.issue_date)} — Échéance : ${fmtDate(inv.due_date)}</p>
+        <p>Montant : ${fmtXOF(inv.amount)} — Payé : ${fmtXOF(inv.paid_amount)} — Statut : ${esc(s[0])}</p>
+        <p style="color:#888;font-size:12px">Document de pré-comptabilité généré par Africa Smart Accounting (données de démonstration). Devise : XOF. Ne constitue pas une facture fiscale homologuée.</p>
+        </body></html>`);
+      w.document.close(); w.print();
+      break;
+    }
+    case 'precompta-csv': exportCsv('pre-comptabilite-asa.csv', [
+      ['Date','Libellé','Type','Compte OHADA','Catégorie','Montant (XOF)'],
+      ...DB.operations.filter(o => visibleCompanyIds().includes(o.company_id))
+        .map(o => { const c = catById(o.category_id);
+          return [o.op_date, o.label, o.type, c ? c.account_hint : '', c ? c.label : 'Non classé', String(o.amount)]; }),
+    ]); break;
+    case 'cab-export': {
+      const ops = DB.operations.filter(o => o.company_id === data.id).sort((a,b) => a.op_date.localeCompare(b.op_date));
+      exportCsv('client-' + data.id + '-operations.csv', [
+        ['Date','Libellé','Type','Compte OHADA','Catégorie','Montant (XOF)'],
+        ...ops.map(o => { const c = catById(o.category_id);
+          return [o.op_date, o.label, o.type, c ? c.account_hint : '', c ? c.label : 'Non classé', String(o.amount)]; }),
+      ]);
+      break;
+    }
+    case 'reset-demo': {
+      if (window.confirm('Réinitialiser toutes les données de démonstration ?')) {
+        localStorage.removeItem(DB_KEY); loadDB(); DB.session = 'u1'; saveDB(); nav('dashboard');
+      }
+      break;
+    }
+  }
+}
+
+function exportCsv(filename, rows) {
+  const csv = rows.map(r => r.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(';')).join('\n');
+  const url = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a'); a.href = url; a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 500);
+}
+
+function handleForm(form, el) {
+  const p = currentUser();
+  if (form === 'login') {
+    const email = el.querySelector('#login-email').value.trim().toLowerCase();
+    const pass = el.querySelector('#login-pass').value;
+    const err = el.querySelector('#login-error');
+    const prof = DB.profiles.find(u => u.email.toLowerCase() === email);
+    if (!prof || DB.passwords[email] !== pass) {
+      err.textContent = 'Identifiants invalides. Utilisez un compte de démonstration listé ci-dessous.';
+      err.classList.remove('hidden'); return;
+    }
+    DB.session = prof.id; log('CONNEXION', 'profiles', prof.id); saveDB(); route = 'dashboard'; render();
+    return;
+  }
+  if (!p) return;
+  if (form === 'invoice') {
+    const fd = new FormData(el);
+    const c = currentCompany(); if (!c) return;
+    const amount = Number(fd.get('amount'));
+    const paid = 0;
+    DB.invoices.push({ id: nextId('F'), company_id: c.company_id || c.id,
+      direction: fd.get('direction'), number: fd.get('number'), third_party: fd.get('third_party'),
+      amount, paid_amount: paid, issue_date: fd.get('issue_date'), due_date: null, status: 'impayee', is_demo: true });
+    log('CREATION:facture', 'invoices', null);
+    saveDB(); render();
+  }
+  if (form === 'operation') {
+    const fd = new FormData(el);
+    const c = currentCompany(); if (!c) return;
+    const type = fd.get('type');
+    const catId = fd.get('category_id');
+    const cat = catById(catId);
+    if (cat && cat.type !== type) { alert('La catégorie choisie ne correspond pas au type d\'opération.'); return; }
+    DB.operations.push({ id: nextId('O'), company_id: c.company_id || c.id, document_id: null,
+      type, amount: Number(fd.get('amount')), op_date: fd.get('op_date'),
+      label: fd.get('label'), category_id: catId || null, created_by: p.id, is_demo: true, created_at: new Date().toISOString() });
+    log('CREATION:operation', 'operations', null);
+    saveDB(); render();
+  }
+}
+
+/* Import de fichier (champ file) */
+document.addEventListener('change', (e) => {
+  if (e.target.matches('input[type="file"][data-change="doc-upload"]')) {
+    const f = e.target.files[0]; if (!f) return;
+    const p = currentUser(), c = currentCompany();
+    if (!p || !c) return;
+    if (!['application/pdf', 'image/jpeg', 'image/png'].includes(f.type)) {
+      alert('Formats acceptés : PDF, JPG, PNG.'); return;
+    }
+    DB.documents.push({ id: nextId('D'), company_id: c.id, uploaded_by: p.id,
+      filename: f.name, storage_path: 'demo://local', mime_type: f.type,
+      doc_date: null, supplier: null, amount: null, category_id: null,
+      status: 'en_attente', ocr_status: 'non_disponible', ocr_raw: null,
+      validated_by: null, validated_at: null, is_demo: true, created_at: new Date().toISOString() });
+    log('IMPORT:document', 'documents', null);
+    saveDB(); render();
+  }
+});
+
+/* Changement de prix (admin) */
+document.addEventListener('change', (e) => {
+  if (e.target.matches('[data-change^="price-"]')) {
+    const plan = e.target.dataset.change.replace('price-', '');
+    const row = DB.plan_pricing.find(x => x.plan === plan);
+    if (row) { row.price_monthly = Number(e.target.value) || row.price_monthly; log('MODIFICATION:tarif_' + plan, 'plan_pricing', null); saveDB(); }
+  }
+});
+
+/* ---------------- Démarrage ---------------- */
+loadDB();
+render();
+</script>
+</body>
+</html>
